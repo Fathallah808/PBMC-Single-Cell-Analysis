@@ -1,0 +1,496 @@
+---
+title: "PBMC-Single-Cell-Analysis"
+author: "Fathallah"
+date: "2026-11-28"
+output: html_document
+---
+
+## 1) Load Packages
+
+```{r message=FALSE, warning=FALSE}
+
+library(Seurat)
+library(SingleCellExperiment)
+library(scDblFinder)
+library(celldex)
+library(SingleR)
+library(org.Hs.eg.db)
+library(clusterProfiler)
+library(enrichplot)
+library(tidyverse)
+library(ggplot2)
+library(ggpubr)
+library(patchwork)
+set.seed(444)
+
+```
+
+## 2) Import 10X-Data & Creating Seurat Object
+
+```{r}
+
+pbmc_counts = Read10X(data.dir = "Data/")
+
+pbmc10k = CreateSeuratObject(
+  counts = pbmc_counts,
+  project = "pbmc10k",
+  min.cells = 3,
+  min.features = 200
+)
+
+```
+
+- Explore Seurat Object
+
+```{r}
+
+str(pbmc10k)
+
+```
+
+## 3) Quality Control (QC)
+
+- %%Mitochondrial Content Percent%%
+
+```{r}
+
+pbmc10k[["Percent.MT"]] = PercentageFeatureSet(
+  object = pbmc10k, 
+  pattern = "^MT-"
+)
+
+```
+
+- QC Plots
+
+```{r}
+
+VlnPlot(pbmc10k, features = c("nFeature_RNA", "nCount_RNA", "Percent.MT"), ncol = 3, cols = "skyblue")
+
+p1 = FeatureScatter(pbmc10k, feature1 = "nCount_RNA", feature2 = "nFeature_RNA") + geom_smooth(method = "lm")
+
+p2 = FeatureScatter(pbmc10k, feature1 = "nCount_RNA", feature2 = "Percent.MT")
+
+print(p1 + p2)
+
+```
+
+- Filtration of Low-Quality Cells
+
+```{r}
+
+pbmc10k = subset(
+  pbmc10k, 
+  subset = 
+    nFeature_RNA > 200 &
+    nFeature_RNA < 6000 &
+    nCount_RNA < 40000 &
+    Percent.MT < 10
+)
+
+VlnPlot(
+  pbmc10k, 
+  features = c("nFeature_RNA", "nCount_RNA", "Percent.MT"), 
+  ncol = 3, 
+  cols = "skyblue"
+)
+
+```
+
+## 4) Doublets Filtration
+
+- Doublets Detection
+
+```{r message=FALSE, warning=FALSE}
+
+sce = as.SingleCellExperiment(pbmc10k)
+sce = scDblFinder(sce, dbr = NULL)
+
+```
+
+- Doublets Results
+
+```{r}
+
+pbmc10k$doublet.class = ifelse(
+  sce$scDblFinder.class == "doublet", "Doublet", "Singlet")
+
+pbmc10k$doublet.score = sce$scDblFinder.score
+
+```
+
+- UMAP & Visualization
+
+```{r message=FALSE, warning=FALSE}
+
+temp = NormalizeData(pbmc10k)
+temp = FindVariableFeatures(temp, nfeatures = 2000)
+temp = ScaleData(temp)
+temp = RunPCA(temp)
+temp = RunUMAP(temp, dims = 1:10)
+
+p3 = DimPlot(temp, reduction = "umap", 
+  group.by = "doublet.class", pt.size = 1,
+  cols = c("Doublet" = "tomato", "Singlet" = "skyblue4"))+
+  ggtitle("Doublets Called (5.9%)")
+
+ggsave(filename = "01_UMAP_Doublets.png", 
+       plot = p3,
+       path = "Plots/", 
+       width = 9, 
+       height = 6
+)
+
+print(p3)
+
+```
+
+- Doublets Removal
+
+```{r}
+
+pbmc10k = subset(pbmc10k, subset = doublet.class == "Singlet")
+
+```
+
+## 5) Normalization & Scaling
+
+- Normalization
+
+```{r message=FALSE, warning=FALSE}
+
+pbmc10k = NormalizeData(pbmc10k)
+
+```
+
+- Identify High Variable Features
+
+```{r warning=FALSE}
+
+pbmc10k = FindVariableFeatures(pbmc10k, nfeatures = 2000)
+top10.features = head(VariableFeatures(pbmc10k), 10)
+
+p4 = VariableFeaturePlot(pbmc10k)
+p4 = LabelPoints(
+  plot = p4, 
+  points = top10.features, 
+  repel = TRUE
+)
+
+ggsave(filename = "02_HighVariable_Features_Plot.jpg", 
+  plot = p4, 
+  path = "Plots/",
+  width = 9, 
+  height = 7
+)
+
+print(p4)
+
+```
+
+- Scaling of Data
+
+```{r message=FALSE, warning=FALSE}
+
+pbmc10k = ScaleData(
+  pbmc10k, 
+  features = VariableFeatures(pbmc10k)
+)
+
+```
+
+## 6) Dimension Reduction & Clustering
+
+- Run PCA
+
+```{r}
+
+pbmc10k = RunPCA(
+  pbmc10k, 
+  features = VariableFeatures(pbmc10k)
+)
+
+ElbowPlot(pbmc10k)
+
+```
+
+- Visualization of PCAs
+
+```{r}
+
+VizDimLoadings(
+  pbmc10k, 
+  dims = 1:2, 
+  nfeatures = 10, 
+  reduction = "pca"
+)
+
+DimHeatmap(
+  pbmc10k, 
+  dims = 1:2, 
+  cells = 500, 
+  reduction = "pca", 
+  balanced = T
+)
+
+```
+
+- Find Neighbors & Clusters
+
+```{r message=FALSE, warning=FALSE}
+
+pbmc10k = FindNeighbors(
+  pbmc10k, 
+  dims = 1:10
+)
+
+pbmc10k = FindClusters(
+  pbmc10k, 
+  resolution = c(0.3, 0.5, 0.7, 1)
+)
+
+```
+
+- Run UMAP
+
+```{r message=FALSE, warning=FALSE}
+
+pbmc10k = RunUMAP(
+  pbmc10k, 
+  dims = 1:10
+)
+
+```
+
+- UMAP Clusters Visualization
+
+```{r warning=FALSE}
+
+p5 = list()
+
+for (res in c("0.3", "0.5", "0.7", "1")) {
+  p5[[res]] = DimPlot(
+    pbmc10k, reduction = "umap", 
+    label = TRUE, 
+    group.by = paste0("RNA_snn_res.", res))+
+    ggtitle(paste0("Resolution:", res))+
+    NoLegend()
+}
+
+p5 = wrap_plots(p5, ncol = 2)
+
+ggsave(filename = "03_UMAP_Clusters.png", 
+       plot = p5, 
+       path = "Plots/", 
+       width = 12, 
+       height = 8
+)
+
+print(p5)
+
+```
+
+## 7) Automatic Cell-Type Annotation
+
+```{r message=FALSE, warning=FALSE}
+
+sce = as.SingleCellExperiment(pbmc10k)
+
+reference = MonacoImmuneData()
+
+singleR_annotaion = SingleR(
+  test = sce,
+  ref = reference,
+  labels = reference$label.main,
+  clusters = pbmc10k$seurat_clusters
+)
+
+```
+
+- Inspect Annotation Results
+
+```{r}
+
+singleR_annotaion$labels
+
+```
+
+- Assign Cell-Types Labels
+
+```{r}
+
+pbmc10k$cell.type = singleR_annotaion$labels[match(
+  as.character(pbmc10k$seurat_clusters), 
+  rownames(singleR_annotaion))
+]
+
+Idents(pbmc10k) = "cell.type"
+
+```
+
+- UMAP Annotated
+
+```{r}
+
+p6 = DimPlot(
+   pbmc10k, 
+   reduction = "umap",
+   label = TRUE, repel = TRUE)+
+   ggtitle(label = "SingleR Annotation (MonacoImmuneData)")
+ 
+ggsave(
+   filename = "04_UMAP_Annotated.png", 
+   plot = p6, 
+   path = "Plots/", 
+   width = 9, 
+   height = 6
+ )
+ 
+print(p6)
+
+```
+
+## 8) Differential Expression Analysis
+
+```{r message=FALSE, warning=FALSE}
+
+pbmc_markers = FindAllMarkers(
+   pbmc10k,
+   logfc.threshold = 0.25,
+   min.pct = 0.25, 
+   only.pos = TRUE
+ )
+
+```
+
+- Top Markers per Cluster
+
+```{r}
+
+top_markers = pbmc_markers %>%
+   group_by(cluster) %>%
+   filter(p_val_adj < 0.05) %>%
+   slice_max(n = 10, order_by = avg_log2FC)
+
+```
+
+- Heatmap of Top Markers
+
+```{r message=FALSE, warning=FALSE}
+
+p7 = DoHeatmap(pbmc10k, features = top_markers$gene)+ 
+   NoLegend()
+ 
+ ggsave(
+   filename = "05_TopMarkers_Heatmap.png", 
+   plot = p7, 
+   path = "Plots/", 
+   width = 12, 
+   height = 8
+ )
+ 
+print(p7)
+
+```
+
+- Feature-plot of Immune Markers
+
+```{r}
+
+p8 = FeaturePlot(
+   pbmc10k, 
+   features = 
+   c("IL7R", "CD3D", "CD3E", "CD79A", "CD79B", "MS4A1", 
+     "LYZ", "FCN1", "S100A9", "NKG7", "KLRD1", "GNLY"), 
+   cols = c("grey", "navy")
+ )
+ 
+ ggsave(
+   filename = "06_Cell_Markers_FeaturePlot.png", 
+   plot = p8, 
+   path = "Plots/", 
+   width = 12, 
+   height = 8
+)
+ 
+ 
+print(p8)
+
+```
+
+## 9) Functional Enrichment Analysis
+
+- Prepare Genes List & Genes Identifiers
+
+```{r}
+
+significant_markers = pbmc_markers %>%
+  filter(p_val_adj < 0.05)
+
+```
+
+- Extract T-Cells Cluster Genes
+
+```{r}
+
+t_cell_markers = significant_markers %>%
+  filter(cluster == "T cells") %>%
+  mutate(ENTREZID = mapIds(
+    org.Hs.eg.db, 
+    keys = gene, 
+    keytype = "SYMBOL", 
+    column = "ENTREZID"
+  ))
+
+```
+
+- GO Enrichment Analysis
+
+```{r message=FALSE, warning=FALSE}
+
+GOEnrich = enrichGO(
+  gene = t_cell_markers$ENTREZID, 
+  OrgDb = org.Hs.eg.db, 
+  ont = "BP", 
+  pvalueCutoff = 0.05 
+)
+
+```
+
+- Inspect Enrichment Results
+
+```{r}
+
+head(GOEnrich)
+
+```
+
+- Visualization of Enrichment Results
+
+```{r}
+
+p9 = dotplot(GOEnrich)
+
+ggsave(
+  filename = "07_GO_Enrichment_Dotplot.png", 
+  plot = p9, 
+  path = "Plots/", 
+  width = 9, 
+  height = 7
+)
+
+print(p9)
+
+```
+
+## 10) Export Results
+
+```{r}
+
+write.csv(significant_markers,
+          file = "Results/01_Signifcant_Markers.csv")
+
+write.csv(GOEnrich,
+          file = "Results/02_GO_Enrichment.csv")
+
+```
