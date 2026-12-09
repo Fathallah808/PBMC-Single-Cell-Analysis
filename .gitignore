@@ -1,0 +1,10 @@
+# R Files
+.Rproj.user
+.Rhistory
+.RData
+.Ruserdata
+
+
+# Dataset Files
+Data/*.gz
+
